@@ -41,6 +41,24 @@ interface MurmureHomeProps {
   onOpenLlmTab?: () => void;
 }
 
+type AudioMode = 'microphone' | 'combined' | 'system';
+
+const isLoopbackDevice = (device: string | null | undefined) =>
+  device === '__loopback_default__' || Boolean(device?.startsWith('loopback::'));
+
+const getAudioMode = (devices: Array<string | null>): AudioMode => {
+  const hasLoopback = devices.some(isLoopbackDevice);
+  if (!hasLoopback) return 'microphone';
+
+  const firstDevice = devices[0];
+  const hasMicrophone =
+    devices.length === 0 ||
+    firstDevice === null ||
+    devices.some((device) => Boolean(device) && !isLoopbackDevice(device));
+
+  return hasMicrophone ? 'combined' : 'system';
+};
+
 export const MurmureHome: React.FC<MurmureHomeProps> = ({
   audioLevel,
   quickDictationSettings,
@@ -61,7 +79,7 @@ export const MurmureHome: React.FC<MurmureHomeProps> = ({
   const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(false);
   const [modeError, setModeError] = useState<string | null>(null);
   const [isModalActive, setIsModalActive] = useState<boolean>(false);
-  const [isSystemAudio, setIsSystemAudio] = useState<boolean>(false);
+  const [audioMode, setAudioMode] = useState<AudioMode>('microphone');
 
   // Fetch recent dictations from local SQLite
   const loadRecentHistory = async () => {
@@ -91,14 +109,8 @@ export const MurmureHome: React.FC<MurmureHomeProps> = ({
       .catch(() => {});
 
     invoke<Array<string | null>>('get_audio_device_config')
-      .then((dev) => {
-        const primaryDevice = dev[0];
-        setIsSystemAudio(
-          primaryDevice === '__loopback_default__' ||
-            Boolean(primaryDevice && primaryDevice.startsWith('loopback::'))
-        );
-      })
-      .catch(() => {});
+      .then((devices) => setAudioMode(getAudioMode(devices)))
+      .catch((err) => console.error('Failed to load audio source:', err));
 
     const unlistenPromise = listen<ExecutionModePayload>('execution-mode://changed', (event) => {
       setExecMode(event.payload.mode);
@@ -118,16 +130,23 @@ export const MurmureHome: React.FC<MurmureHomeProps> = ({
   }, []);
 
   const handleToggleAudioSource = async () => {
-    const nextSystem = !isSystemAudio;
+    const nextMode: AudioMode =
+      audioMode === 'microphone'
+        ? 'combined'
+        : audioMode === 'combined'
+          ? 'system'
+          : 'microphone';
+    const deviceNames =
+      nextMode === 'combined'
+        ? [null, '__loopback_default__']
+        : nextMode === 'system'
+          ? ['__loopback_default__']
+          : [null];
     try {
-      const current = await invoke<Array<string | null>>('get_audio_device_config');
       await invoke('select_input_device', {
-        deviceNames: [
-          nextSystem ? '__loopback_default__' : null,
-          current[1] ?? null,
-        ],
+        deviceNames,
       });
-      setIsSystemAudio(nextSystem);
+      setAudioMode(nextMode);
     } catch (err) {
       console.error('Failed to toggle audio source:', err);
     }
@@ -331,29 +350,30 @@ export const MurmureHome: React.FC<MurmureHomeProps> = ({
                 onClick={handleToggleAudioSource}
                 disabled={isModalActive}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                  isSystemAudio
+                  audioMode !== 'microphone'
                     ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 shadow-sm shadow-emerald-500/15'
                     : 'bg-white/[0.05] hover:bg-white/[0.09] border-white/10 text-slate-200'
                 }`}
-                title={
-                  language === 'fa'
-                    ? 'تغییر منبع صدا بین میکروفون و صدای سیستم (مرورگر / کلاس آنلاین / ویدیو)'
-                    : 'Switch audio source between Microphone and System Audio (Browser / Online Class / Media)'
-                }
+                title={t('switchAudioMode')}
               >
-                {isSystemAudio ? (
+                {audioMode === 'microphone' ? (
+                  <Mic className="w-3.5 h-3.5 text-cyan-400" />
+                ) : audioMode === 'system' ? (
                   <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
                 ) : (
-                  <Mic className="w-3.5 h-3.5 text-cyan-400" />
+                  <span className="flex items-center">
+                    <Mic className="w-3.5 h-3.5 text-cyan-400" />
+                    <Volume2 className="w-3.5 h-3.5 text-emerald-400 -ml-0.5" />
+                  </span>
                 )}
                 <span>
-                  {isSystemAudio
-                    ? language === 'fa'
-                      ? 'صدای سیستم (مرورگر/مدیا)'
-                      : 'System Audio'
-                    : language === 'fa'
-                      ? 'میکروفون'
-                      : 'Microphone'}
+                  {t(
+                    audioMode === 'microphone'
+                      ? 'audioModeMicrophone'
+                      : audioMode === 'combined'
+                        ? 'audioModeCombined'
+                        : 'audioModeSystem'
+                  )}
                 </span>
               </button>
             )}

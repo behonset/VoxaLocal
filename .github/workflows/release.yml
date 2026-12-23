@@ -103,6 +103,7 @@ jobs:
             Welcome to **VoxaLocal**, the 100% offline Persian and English Speech Recognition Studio!
             
             ### ✨ What's New in ${{ github.ref_name }}
+            - **Combined live audio capture**: Switch between microphone, system playback, or both sources simultaneously in the desktop dictation mode.
             - **دو ورودی صوتی همزمان (Dual Audio Input)**: انتخاب همزمان یک میکروفون و یک خروجی یا میکروفون دوم، با میکس آن‌ها برای یک نشست رونویسی زنده.
             - **پشتیبانی از فرمت‌های ویدیویی (Video Format Support)**: استخراج صدا و رونویسی مستقیم فایل‌های ویدیویی (`MP4`, `MKV`, `MOV`, `AVI`, `WebM`, `WMV`, `FLV`, `TS`) در کنار فرمت‌های صوتی.
             - **شناسایی صدای سیستمی و دیکته کردن آن (System Audio Loopback Dictation)**: پشتیبانی از ضبط و دیکته کردن صدای خروجی سیستم (Loopback) علاوه بر میکروفون.

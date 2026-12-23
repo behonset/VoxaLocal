@@ -27,8 +27,12 @@ export const translations = {
     tabAbout: 'درباره نرم‌افزار',
 
     // Dashboard
-    murmureHeroSubtitle: 'VoxaLocal از میکروفون پیش‌فرض سیستم برای دریافت صدای شما استفاده می‌کند.',
+    murmureHeroSubtitle: 'صدای میکروفون، صدای سیستم یا هر دو را هم‌زمان برای رونویسی زنده دریافت کنید.',
     audioInputTitle: 'ورودی صدا (Entrée audio)',
+    audioModeMicrophone: 'میکروفون',
+    audioModeSystem: 'صدای سیستم',
+    audioModeCombined: 'میکروفون + سیستم',
+    switchAudioMode: 'تغییر حالت ورودی صدا',
     recentActivityTitle: 'فعالیت‌های اخیر',
     viewAllHistory: 'مشاهده تمام تاریخچه رونویسی‌ها',
     autoCloseTimeoutLabel: 'بستن خودکار کپسول پس از پایان دیکته',
@@ -312,8 +316,12 @@ export const translations = {
     tabAbout: 'About',
 
     // Dashboard
-    murmureHeroSubtitle: 'VoxaLocal uses the system default microphone to record your voice.',
+    murmureHeroSubtitle: 'Capture microphone audio, system audio, or both at once for live transcription.',
     audioInputTitle: 'Audio Input (Entrée audio)',
+    audioModeMicrophone: 'Microphone',
+    audioModeSystem: 'System Audio',
+    audioModeCombined: 'Microphone + System',
+    switchAudioMode: 'Switch audio input mode',
     recentActivityTitle: 'Recent Activity',
     viewAllHistory: 'View all transcripts in History',
     autoCloseTimeoutLabel: 'Auto-dismiss overlay after finished speech',
