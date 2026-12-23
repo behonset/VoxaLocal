@@ -24,7 +24,10 @@ export const SystemView: React.FC<SystemViewProps> = ({
 }) => {
   const { t, language } = useLanguage();
   const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
-  const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
+  const [selectedDevices, setSelectedDevices] = useState<[string, string]>([
+    '__default__',
+    '',
+  ]);
   const [localSettings, setLocalSettings] = useState<RecognitionSettings>(settings);
   const [savedFeedback, setSavedFeedback] = useState(false);
 
@@ -44,8 +47,8 @@ export const SystemView: React.FC<SystemViewProps> = ({
       try {
         const list = await invoke<AudioDeviceInfo[]>('list_input_devices');
         setDevices(list);
-        const current = await invoke<string | null>('get_audio_device_config');
-        setSelectedDevice(current);
+        const current = await invoke<Array<string | null>>('get_audio_device_config');
+        setSelectedDevices([current[0] ?? '__default__', current[1] ?? '']);
       } catch (err) {
         console.error('Failed to load audio devices:', err);
       }
@@ -130,11 +133,18 @@ export const SystemView: React.FC<SystemViewProps> = ({
     }
   };
 
-  const handleDeviceChange = async (deviceName: string) => {
-    const val = deviceName === '__default__' ? null : deviceName;
-    setSelectedDevice(val);
+  const handleDeviceChange = async (index: 0 | 1, deviceName: string) => {
+    const updated: [string, string] = [...selectedDevices];
+    updated[index] = deviceName;
+    if (index === 0 && updated[0] !== '__default__' && updated[0] === updated[1]) {
+      updated[1] = '';
+    }
+    setSelectedDevices(updated);
+    const deviceNames = updated.map((name) =>
+      name && name !== '__default__' ? name : null
+    );
     try {
-      await invoke('select_input_device', { deviceName: val });
+      await invoke('select_input_device', { deviceNames });
     } catch (err) {
       console.error('Failed to change device:', err);
     }
@@ -181,8 +191,8 @@ export const SystemView: React.FC<SystemViewProps> = ({
         </div>
 
         <select
-          value={selectedDevice || '__default__'}
-          onChange={(e) => handleDeviceChange(e.target.value)}
+          value={selectedDevices[0]}
+          onChange={(e) => handleDeviceChange(0, e.target.value)}
           className="w-full bg-[#121316] border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white focus:outline-none focus:border-cyan-500/50"
         >
           <option value="__default__" className="bg-[#18191d] text-white">
@@ -195,6 +205,31 @@ export const SystemView: React.FC<SystemViewProps> = ({
           </option>
           {devices.map((d) => (
             <option key={d.id} value={d.id} className="bg-[#18191d] text-white">
+              {d.kind === 'loopback'
+                ? language === 'fa'
+                  ? `🔊 [صدای سیستم] ${d.name}`
+                  : `🔊 [System Audio] ${d.name}`
+                : d.name}{' '}
+              {d.isDefault ? `(${language === 'fa' ? 'پیش‌فرض' : 'Default'})` : ''}
+            </option>
+          ))}
+        </select>
+        <label className="block text-xs text-slate-400">
+          {t('selectMicSecondLabel')}
+        </label>
+        <select
+          value={selectedDevices[1]}
+          onChange={(e) => handleDeviceChange(1, e.target.value)}
+          className="w-full bg-[#121316] border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white focus:outline-none focus:border-cyan-500/50"
+        >
+          <option value="">{t('noSecondMic')}</option>
+          {devices.map((d) => (
+            <option
+              key={d.id}
+              value={d.id}
+              disabled={selectedDevices[0] === d.id}
+              className="bg-[#18191d] text-white"
+            >
               {d.kind === 'loopback'
                 ? language === 'fa'
                   ? `🔊 [صدای سیستم] ${d.name}`

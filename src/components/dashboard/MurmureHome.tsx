@@ -90,9 +90,13 @@ export const MurmureHome: React.FC<MurmureHomeProps> = ({
       })
       .catch(() => {});
 
-    invoke<string | null>('get_audio_device_config')
+    invoke<Array<string | null>>('get_audio_device_config')
       .then((dev) => {
-        setIsSystemAudio(dev === '__loopback_default__' || Boolean(dev && dev.startsWith('loopback::')));
+        const primaryDevice = dev[0];
+        setIsSystemAudio(
+          primaryDevice === '__loopback_default__' ||
+            Boolean(primaryDevice && primaryDevice.startsWith('loopback::'))
+        );
       })
       .catch(() => {});
 
@@ -116,8 +120,12 @@ export const MurmureHome: React.FC<MurmureHomeProps> = ({
   const handleToggleAudioSource = async () => {
     const nextSystem = !isSystemAudio;
     try {
+      const current = await invoke<Array<string | null>>('get_audio_device_config');
       await invoke('select_input_device', {
-        deviceName: nextSystem ? '__loopback_default__' : null,
+        deviceNames: [
+          nextSystem ? '__loopback_default__' : null,
+          current[1] ?? null,
+        ],
       });
       setIsSystemAudio(nextSystem);
     } catch (err) {

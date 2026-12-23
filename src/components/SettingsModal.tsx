@@ -30,7 +30,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const { t, language, setLanguage } = useLanguage();
 
   const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
-  const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
+  const [selectedDevices, setSelectedDevices] = useState<[string, string]>([
+    '__default__',
+    '',
+  ]);
+  const [deviceError, setDeviceError] = useState<string | null>(null);
   const [localSettings, setLocalSettings] = useState<RecognitionSettings>(settings);
   const [savedMessage, setSavedMessage] = useState(false);
 
@@ -57,8 +61,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       try {
         const list = await invoke<AudioDeviceInfo[]>('list_input_devices');
         setDevices(list);
-        const current = await invoke<string | null>('get_audio_device_config');
-        setSelectedDevice(current);
+        const current = await invoke<Array<string | null>>('get_audio_device_config');
+        setSelectedDevices([
+          current[0] ?? '__default__',
+          current[1] ?? '',
+        ]);
 
         const qd = await invoke<QuickDictationSettings>('get_quick_dictation_settings');
         setQdSettings(qd);
@@ -69,13 +76,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     loadConfig();
   }, []);
 
-  const handleDeviceChange = async (deviceName: string) => {
-    const val = deviceName === '__default__' ? null : deviceName;
-    setSelectedDevice(val);
+  const handleDeviceChange = async (index: 0 | 1, deviceName: string) => {
+    const previous = selectedDevices;
+    const updated: [string, string] = [...selectedDevices];
+    updated[index] = deviceName;
+    if (index === 0 && updated[0] !== '__default__' && updated[0] === updated[1]) {
+      updated[1] = '';
+    }
+    setSelectedDevices(updated);
+    setDeviceError(null);
+    const deviceNames = updated.map((name) =>
+      name && name !== '__default__' ? name : null
+    );
     try {
-      await invoke('select_input_device', { deviceName: val });
+      await invoke('select_input_device', { deviceNames });
     } catch (err) {
       console.error('Failed to select device:', err);
+      setSelectedDevices(previous);
+      setDeviceError(String(err));
     }
   };
 
@@ -367,8 +385,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {t('selectMicLabel')}
             </label>
             <select
-              value={selectedDevice || '__default__'}
-              onChange={(e) => handleDeviceChange(e.target.value)}
+              value={selectedDevices[0]}
+              onChange={(e) => handleDeviceChange(0, e.target.value)}
               className="w-full bg-navy-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500/50 shadow-inner"
             >
               <option value="__default__">{t('defaultMic')}</option>
@@ -389,6 +407,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               ))}
             </select>
           </div>
+          <div>
+            <label className="text-xs text-slate-400 block mb-1.5">
+              {t('selectMicSecondLabel')}
+            </label>
+            <select
+              value={selectedDevices[1]}
+              onChange={(e) => handleDeviceChange(1, e.target.value)}
+              className="w-full bg-navy-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500/50 shadow-inner"
+            >
+              <option value="">{t('noSecondMic')}</option>
+              <option value="__default__" disabled>
+                {t('defaultMic')}
+              </option>
+              {devices.map((d) => (
+                <option
+                  key={d.id}
+                  value={d.id}
+                  disabled={selectedDevices[0] === d.id}
+                >
+                  {d.kind === 'loopback'
+                    ? language === 'fa'
+                      ? `🔊 [صدای سیستم] ${d.name}`
+                      : `🔊 [System Audio] ${d.name}`
+                    : d.name}{' '}
+                  ({d.channels} ch, {d.defaultSampleRate}Hz)
+                </option>
+              ))}
+            </select>
+          </div>
+          {deviceError && (
+            <p className="text-xs text-rose-400" role="alert">
+              {deviceError}
+            </p>
+          )}
         </div>
 
         {/* Section 3: Recognition Engine & Threads */}

@@ -18,16 +18,19 @@ pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>, String> {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
 pub fn select_input_device(
-    device_name: Option<String>,
+    device_names: Vec<Option<String>>,
     audio_capture: State<'_, Arc<AudioCapture>>,
     wake_word: State<'_, Arc<WakeWordService>>,
     asr_engine: State<'_, Arc<AsrEngine>>,
     shortcut_mgr: State<'_, Arc<ShortcutManager>>,
 ) -> Result<(), String> {
-    audio_capture.set_selected_device(device_name.clone());
+    audio_capture.set_selected_devices(device_names.clone())?;
     let busy = is_voice_activation_paused_for_recording(&asr_engine, &shortcut_mgr);
-    let wake_device =
-        device_name.filter(|n| n != "__loopback_default__" && !n.starts_with("loopback::"));
+    let wake_device = device_names
+        .first()
+        .cloned()
+        .flatten()
+        .filter(|n| n != "__loopback_default__" && !n.starts_with("loopback::"));
     wake_word.reconfigure_device(wake_device, busy);
     Ok(())
 }
@@ -35,16 +38,15 @@ pub fn select_input_device(
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[tauri::command]
 pub fn select_input_device(
-    device_name: Option<String>,
+    device_names: Vec<Option<String>>,
     audio_capture: State<'_, Arc<AudioCapture>>,
 ) -> Result<(), String> {
-    audio_capture.set_selected_device(device_name);
-    Ok(())
+    audio_capture.set_selected_devices(device_names)
 }
 
 #[tauri::command]
 pub fn get_audio_device_config(
     audio_capture: State<'_, Arc<AudioCapture>>,
-) -> Result<Option<String>, String> {
-    Ok(audio_capture.get_selected_device())
+) -> Result<Vec<Option<String>>, String> {
+    Ok(audio_capture.get_selected_devices())
 }
