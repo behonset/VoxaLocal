@@ -1,6 +1,6 @@
 [package]
 name = "voxlocal"
-version = "2.0.2"
+version = "2.0.3"
 description = "VoxaLocal — Offline Persian & English Speech Recognition Studio"
 edition = "2021"
 
