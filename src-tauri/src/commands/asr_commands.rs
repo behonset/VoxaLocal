@@ -57,6 +57,7 @@ pub fn start_recording(
             snapshot.api_key,
             snapshot.model,
             client_session_id,
+            audio_capture.get_selected_source_labels(),
         )
     } else {
         let models = asr_engine.ensure_models_loaded()?;
@@ -67,6 +68,7 @@ pub fn start_recording(
             models,
             SessionOrigin::Studio,
             client_session_id,
+            audio_capture.get_selected_source_labels(),
         )
     };
 
@@ -113,6 +115,7 @@ pub fn start_recording(
             snapshot.api_key,
             snapshot.model,
             client_session_id,
+            audio_capture.get_selected_source_labels(),
         )?
     } else {
         let models = asr_engine.ensure_models_loaded()?;
@@ -121,6 +124,7 @@ pub fn start_recording(
             models,
             SessionOrigin::Studio,
             client_session_id,
+            audio_capture.get_selected_source_labels(),
         )?
     };
 

@@ -62,10 +62,59 @@ export const QuickDictationOverlay: React.FC = () => {
   const committedWordsRef = useRef<WordItem[]>([]);
   const openWordsRef = useRef<WordItem[]>([]);
   const tailWordsRef = useRef<WordItem[]>([]);
+  const sourceTranscriptsRef = useRef(
+    new Map<number, { name: string; committed: WordItem[]; open: WordItem[]; tail: WordItem[] }>()
+  );
   const isUserEditingRef = useRef<boolean>(false);
   const startTimeRef = useRef<number | null>(null);
   const timerRef = useRef<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const renderSourceTranscripts = () => {
+    const lines = [...sourceTranscriptsRef.current.entries()]
+      .sort(([dialogA], [dialogB]) => dialogA - dialogB)
+      .map(([dialog, transcript]) => {
+        const words = [
+          ...transcript.committed,
+          ...transcript.open,
+          ...transcript.tail,
+        ];
+        const text = deduplicateConsecutiveSentences(
+          formatPersianTranscript(wordsToPlainString(words))
+        );
+        if (!text.trim()) return '';
+        const label = t('dialogFromMic')
+          .replace('{dialog}', String(dialog))
+          .replace('{source}', transcript.name);
+        return `${label} ${text}`;
+      })
+      .filter(Boolean);
+    return lines.join('\n');
+  };
+
+  const updateSourceTranscript = (
+    source: NonNullable<PartialEventPayload['source']>,
+    updates: { open?: WordItem[]; tail?: WordItem[]; committed?: WordItem[] }
+  ) => {
+    const previous = sourceTranscriptsRef.current.get(source.dialog) ?? {
+      name: source.name,
+      committed: [],
+      open: [],
+      tail: [],
+    };
+    const next = { ...previous, name: source.name };
+    if (updates.committed) {
+      next.committed = mergeCommittedWords(next.committed, updates.committed);
+      next.open = filterUncommittedWords(next.open, next.committed);
+      next.tail = filterUncommittedWords(next.tail, next.committed, next.open);
+    }
+    if (updates.open) {
+      next.open = filterUncommittedWords(updates.open, next.committed);
+      next.tail = filterUncommittedWords(updates.tail ?? [], next.committed, next.open);
+    }
+    sourceTranscriptsRef.current.set(source.dialog, next);
+    if (!isUserEditingRef.current) setTranscriptText(renderSourceTranscripts());
+  };
 
   useEffect(() => {
     committedWordsRef.current = committedWords;
@@ -188,6 +237,7 @@ export const QuickDictationOverlay: React.FC = () => {
         setTailWords([]);
         tailWordsRef.current = [];
         setTranscriptText('');
+        sourceTranscriptsRef.current.clear();
         setRawTranscriptBeforeAi(null);
         setIsRefiningGemini(false);
         setIsTranscribingOnline(false);
@@ -257,6 +307,11 @@ export const QuickDictationOverlay: React.FC = () => {
         const rawOpen = event.payload.open || [];
         const rawTail = event.payload.tail || [];
 
+        if (event.payload.source) {
+          updateSourceTranscript(event.payload.source, { open: rawOpen, tail: rawTail });
+          return;
+        }
+
         const cleanOpen = filterUncommittedWords(rawOpen, committedWordsRef.current);
         const cleanTail = filterUncommittedWords(rawTail, committedWordsRef.current, cleanOpen);
 
@@ -276,6 +331,13 @@ export const QuickDictationOverlay: React.FC = () => {
       unlistens.push(uPartial);
 
       const uCommit = await listen<CommitEventPayload>('asr://commit', (event) => {
+        if (event.payload.source) {
+          if (event.payload.words?.length) {
+            updateSourceTranscript(event.payload.source, { committed: event.payload.words });
+          }
+          return;
+        }
+
         if (event.payload.words && event.payload.words.length > 0) {
           const merged = mergeCommittedWords(committedWordsRef.current, event.payload.words);
           committedWordsRef.current = merged;
@@ -308,14 +370,18 @@ export const QuickDictationOverlay: React.FC = () => {
         if (!isUserEditingRef.current) {
           const cleanOpen = filterUncommittedWords(openWordsRef.current, committedWordsRef.current);
           const cleanTail = filterUncommittedWords(tailWordsRef.current, committedWordsRef.current, cleanOpen);
-          const all = [
-            ...committedWordsRef.current,
-            ...cleanOpen,
-            ...cleanTail,
-          ];
-          const raw = wordsToPlainString(all);
-          const formatted = formatPersianTranscript(raw);
-          finalFormatted = deduplicateConsecutiveSentences(formatted);
+          if (sourceTranscriptsRef.current.size > 0) {
+            finalFormatted = renderSourceTranscripts();
+          } else {
+            const all = [
+              ...committedWordsRef.current,
+              ...cleanOpen,
+              ...cleanTail,
+            ];
+            const raw = wordsToPlainString(all);
+            const formatted = formatPersianTranscript(raw);
+            finalFormatted = deduplicateConsecutiveSentences(formatted);
+          }
           setTranscriptText(finalFormatted);
         }
 
@@ -353,6 +419,7 @@ export const QuickDictationOverlay: React.FC = () => {
       const uDismissed = await listen('quick-dictation://dismissed', () => {
         setCommittedWords([]);
         committedWordsRef.current = [];
+        sourceTranscriptsRef.current.clear();
         setOpenWords([]);
         openWordsRef.current = [];
         setTailWords([]);

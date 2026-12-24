@@ -5,6 +5,7 @@ use std::sync::Arc;
 use tauri::AppHandle;
 use uuid::Uuid;
 
+use crate::asr::events::AudioSourceLabel;
 use crate::asr::model_manager::ModelManager;
 use crate::asr::session::{
     spawn_online_session_worker, spawn_session_worker, ActiveSession, SessionCommand,
@@ -180,6 +181,7 @@ impl AsrEngine {
         models: Arc<tinyasr::Models>,
         origin: SessionOrigin,
         client_session_id: Option<String>,
+        sources: Vec<AudioSourceLabel>,
     ) -> Result<String, String> {
         let mut session_guard = self.active_session.write();
         if let Some(active) = session_guard.as_ref() {
@@ -202,6 +204,7 @@ impl AsrEngine {
             settings.language_mode,
             settings.beam_width,
             dictionary,
+            sources,
             rx,
         );
 
@@ -226,6 +229,7 @@ impl AsrEngine {
         api_key: String,
         model: String,
         client_session_id: Option<String>,
+        sources: Vec<AudioSourceLabel>,
     ) -> Result<String, String> {
         let mut session_guard = self.active_session.write();
         if let Some(active) = session_guard.as_ref() {
@@ -248,6 +252,7 @@ impl AsrEngine {
             model,
             settings.language_mode,
             dictionary,
+            sources,
             rx,
         );
 
@@ -275,6 +280,17 @@ impl AsrEngine {
                 .try_send(SessionCommand::Audio(pcm_chunk))
             {
                 log::warn!("Audio queue full or dropped: {e}");
+            }
+        }
+    }
+
+    pub fn feed_audio_from_source(&self, source_id: usize, pcm_chunk: Vec<f32>) {
+        if let Some(active) = self.active_session.read().as_ref() {
+            if let Err(e) = active
+                .command_sender
+                .try_send(SessionCommand::AudioFrom(source_id, pcm_chunk))
+            {
+                log::warn!("Source audio queue full or dropped: {e}");
             }
         }
     }

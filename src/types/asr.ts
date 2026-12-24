@@ -5,6 +5,11 @@ export interface WordItem {
   join: boolean;
 }
 
+export interface AudioSourceLabel {
+  dialog: number;
+  name: string;
+}
+
 export type WordVisualState =
   | 'committed'
   | 'provisional-new'
@@ -20,12 +25,14 @@ export interface TrackedWordItem extends WordItem {
 
 export interface PartialEventPayload {
   sessionId: string;
+  source?: AudioSourceLabel;
   open: WordItem[];
   tail: WordItem[];
 }
 
 export interface CommitEventPayload {
   sessionId: string;
+  source?: AudioSourceLabel;
   words: WordItem[];
 }
 

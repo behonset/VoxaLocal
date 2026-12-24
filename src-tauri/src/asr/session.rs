@@ -6,12 +6,13 @@ use tauri::{AppHandle, Emitter};
 
 use crate::asr::dictionary::apply_custom_dictionary;
 use crate::asr::events::{
-    CommitEventPayload, EouEventPayload, LanguageEventPayload, PartialEventPayload,
-    StatusEventPayload, WordItem,
+    AudioSourceLabel, CommitEventPayload, EouEventPayload, LanguageEventPayload,
+    PartialEventPayload, StatusEventPayload, WordItem,
 };
 
 pub enum SessionCommand {
     Audio(Vec<f32>),
+    AudioFrom(usize, Vec<f32>),
     Finish,
     Cancel,
 }
@@ -31,6 +32,7 @@ pub fn spawn_session_worker(
     language_mode: String,
     beam_width: usize,
     custom_dictionary: Arc<RwLock<Vec<String>>>,
+    sources: Vec<AudioSourceLabel>,
     command_receiver: Receiver<SessionCommand>,
 ) -> JoinHandle<()> {
     thread::Builder::new()
@@ -55,13 +57,20 @@ pub fn spawn_session_worker(
             };
             let start_lang = langs_vec.first().copied().unwrap_or("fa").to_string();
 
-            let options = tinyasr::Options {
-                start_lang,
-                beam: beam_width.max(1),
-                ..Default::default()
-            };
-
-            let mut session = tinyasr::Session::new(&*models, &langs_vec, options);
+            let session_count = sources.len().max(1);
+            let mut sessions: Vec<_> = (0..session_count)
+                .map(|_| {
+                    tinyasr::Session::new(
+                        &*models,
+                        &langs_vec,
+                        tinyasr::Options {
+                            start_lang: start_lang.clone(),
+                            beam: beam_width.max(1),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect();
 
             let _ = app.emit("asr://status", StatusEventPayload {
                 session_id: Some(session_id.clone()),
@@ -70,20 +79,35 @@ pub fn spawn_session_worker(
             });
 
             let mut is_cancelled = false;
-            let mut last_committed_end: f32 = -1.0;
+            let mut last_committed_ends = vec![-1.0_f32; session_count];
 
             while let Ok(cmd) = command_receiver.recv() {
                 match cmd {
                     SessionCommand::Audio(pcm_chunk) => {
-                        if is_cancelled {
-                            continue;
-                        }
-                        if pcm_chunk.is_empty() {
-                            continue;
-                        }
-                        let events = session.push(&pcm_chunk);
-                        let dict_snapshot = custom_dictionary.read().clone();
-                        dispatch_events(&app, &session_id, events, &dict_snapshot, &mut last_committed_end);
+                        push_audio_to_session(
+                            &app,
+                            &session_id,
+                            0,
+                            &sources,
+                            &mut sessions,
+                            &mut last_committed_ends,
+                            &custom_dictionary,
+                            pcm_chunk,
+                            is_cancelled,
+                        );
+                    }
+                    SessionCommand::AudioFrom(source_id, pcm_chunk) => {
+                        push_audio_to_session(
+                            &app,
+                            &session_id,
+                            source_id,
+                            &sources,
+                            &mut sessions,
+                            &mut last_committed_ends,
+                            &custom_dictionary,
+                            pcm_chunk,
+                            is_cancelled,
+                        );
                     }
                     SessionCommand::Finish => {
                         log::info!("[ASR Worker {session_id}] Finish command received, finalizing remaining audio");
@@ -93,9 +117,19 @@ pub fn spawn_session_worker(
                             message: Some("Finalizing transcript...".to_string()),
                         });
 
-                        let events = session.finish();
-                        let dict_snapshot = custom_dictionary.read().clone();
-                        dispatch_events(&app, &session_id, events, &dict_snapshot, &mut last_committed_end);
+                        for (source_id, session) in sessions.iter_mut().enumerate() {
+                            let dict_snapshot = custom_dictionary.read().clone();
+                            let (event_session_id, source) =
+                                event_source(&session_id, source_id, &sources);
+                            dispatch_events(
+                                &app,
+                                &event_session_id,
+                                source,
+                                session.finish(),
+                                &dict_snapshot,
+                                &mut last_committed_ends[source_id],
+                            );
+                        }
                         break;
                     }
                     SessionCommand::Cancel => {
@@ -120,6 +154,7 @@ pub fn spawn_session_worker(
 fn dispatch_events(
     app: &AppHandle,
     session_id: &str,
+    source: Option<AudioSourceLabel>,
     events: Vec<tinyasr::Event>,
     dictionary: &[String],
     last_committed_end: &mut f32,
@@ -142,6 +177,7 @@ fn dispatch_events(
                     "asr://partial",
                     PartialEventPayload {
                         session_id: session_id.to_string(),
+                        source: source.clone(),
                         open: valid_open,
                         tail: valid_tail,
                     },
@@ -168,6 +204,7 @@ fn dispatch_events(
                         "asr://commit",
                         CommitEventPayload {
                             session_id: session_id.to_string(),
+                            source: source.clone(),
                             words: valid_words,
                         },
                     );
@@ -196,6 +233,46 @@ fn dispatch_events(
     }
 }
 
+fn push_audio_to_session(
+    app: &AppHandle,
+    root_session_id: &str,
+    source_id: usize,
+    sources: &[AudioSourceLabel],
+    sessions: &mut [tinyasr::Session],
+    last_committed_ends: &mut [f32],
+    custom_dictionary: &Arc<RwLock<Vec<String>>>,
+    pcm_chunk: Vec<f32>,
+    is_cancelled: bool,
+) {
+    if is_cancelled || pcm_chunk.is_empty() || source_id >= sessions.len() {
+        return;
+    }
+
+    let events = sessions[source_id].push(&pcm_chunk);
+    let dict_snapshot = custom_dictionary.read().clone();
+    let (event_session_id, source) = event_source(root_session_id, source_id, sources);
+    dispatch_events(
+        app,
+        &event_session_id,
+        source,
+        events,
+        &dict_snapshot,
+        &mut last_committed_ends[source_id],
+    );
+}
+
+fn event_source(
+    root_session_id: &str,
+    source_id: usize,
+    sources: &[AudioSourceLabel],
+) -> (String, Option<AudioSourceLabel>) {
+    if sources.len() < 2 {
+        (root_session_id.to_string(), None)
+    } else {
+        (root_session_id.to_string(), sources.get(source_id).cloned())
+    }
+}
+
 /// Spawns a lightweight audio-buffering worker for Online (Gemini) speech-to-text sessions.
 /// Leaves the offline TinyASR pipeline untouched.
 pub fn spawn_online_session_worker(
@@ -206,6 +283,7 @@ pub fn spawn_online_session_worker(
     model: String,
     language_mode: String,
     custom_dictionary: Arc<RwLock<Vec<String>>>,
+    sources: Vec<AudioSourceLabel>,
     command_receiver: Receiver<SessionCommand>,
 ) -> JoinHandle<()> {
     const MAX_ONLINE_SAMPLES: usize = 16_000 * 300; // 5 minutes at 16 kHz mono
@@ -226,16 +304,20 @@ pub fn spawn_online_session_worker(
                 },
             );
 
-            let mut pcm_buffer: Vec<f32> = Vec::with_capacity(16_000 * 15);
+            let source_count = sources.len().max(1);
+            let mut pcm_buffers: Vec<Vec<f32>> = (0..source_count)
+                .map(|_| Vec::with_capacity(16_000 * 15))
+                .collect();
             let mut is_cancelled = false;
 
             while let Ok(cmd) = command_receiver.recv() {
                 match cmd {
                     SessionCommand::Audio(chunk) => {
-                        if pcm_buffer.len() < MAX_ONLINE_SAMPLES {
-                            let remaining = MAX_ONLINE_SAMPLES - pcm_buffer.len();
-                            let take = chunk.len().min(remaining);
-                            pcm_buffer.extend_from_slice(&chunk[..take]);
+                        append_online_audio(&mut pcm_buffers[0], &chunk, MAX_ONLINE_SAMPLES);
+                    }
+                    SessionCommand::AudioFrom(source_id, chunk) => {
+                        if let Some(buffer) = pcm_buffers.get_mut(source_id) {
+                            append_online_audio(buffer, &chunk, MAX_ONLINE_SAMPLES);
                         }
                     }
                     SessionCommand::Finish => {
@@ -261,8 +343,8 @@ pub fn spawn_online_session_worker(
                 return;
             }
 
-            // Skip network request for accidental sub-200ms taps
-            if pcm_buffer.len() < 3_200 {
+            // Skip network request for accidental sub-200ms taps.
+            if pcm_buffers.iter().all(|buffer| buffer.len() < 3_200) {
                 log::info!("[Online ASR Worker {session_id}] Audio too short (<0.2s); skipping Gemini call.");
                 let _ = app.emit(
                     "asr://status",
@@ -287,64 +369,81 @@ pub fn spawn_online_session_worker(
                 },
             );
 
-            let duration_secs = pcm_buffer.len() as f32 / 16_000.0;
-            match crate::system::gemini::transcribe_audio_pcm_with_gemini(
-                &api_key,
-                &model,
-                &pcm_buffer,
-                16_000,
-                &language_mode,
-            ) {
-                Ok(text) => {
-                    let dict = custom_dictionary.read().clone();
-                    let raw_words: Vec<WordItem> = text
-                        .split_whitespace()
-                        .map(|w| WordItem {
-                            text: w.to_string(),
-                            start: 0.0,
-                            end: duration_secs,
-                            join: false,
-                        })
-                        .collect();
-                    let words = apply_custom_dictionary(raw_words, &dict);
+            let mut had_error = false;
+            for (source_id, pcm_buffer) in pcm_buffers.iter().enumerate() {
+                if pcm_buffer.len() < 3_200 {
+                    continue;
+                }
+                let duration_secs = pcm_buffer.len() as f32 / 16_000.0;
+                let (event_session_id, source) = event_source(&session_id, source_id, &sources);
+                match crate::system::gemini::transcribe_audio_pcm_with_gemini(
+                    &api_key,
+                    &model,
+                    pcm_buffer,
+                    16_000,
+                    &language_mode,
+                ) {
+                    Ok(text) => {
+                        let dict = custom_dictionary.read().clone();
+                        let raw_words: Vec<WordItem> = text
+                            .split_whitespace()
+                            .map(|w| WordItem {
+                                text: w.to_string(),
+                                start: 0.0,
+                                end: duration_secs,
+                                join: false,
+                            })
+                            .collect();
+                        let words = apply_custom_dictionary(raw_words, &dict);
 
-                    if !words.is_empty() {
+                        if !words.is_empty() {
+                            let _ = app.emit(
+                                "asr://commit",
+                                CommitEventPayload {
+                                    session_id: event_session_id.clone(),
+                                    source,
+                                    words,
+                                },
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        had_error = true;
+                        log::error!("[Online ASR Worker {event_session_id}] Gemini transcription failed: {err}");
                         let _ = app.emit(
-                            "asr://commit",
-                            CommitEventPayload {
-                                session_id: session_id.clone(),
-                                words,
+                            "asr://status",
+                            StatusEventPayload {
+                                session_id: Some(event_session_id),
+                                status: "error".to_string(),
+                                message: Some(err.clone()),
                             },
                         );
-                    }
-
-                    let _ = app.emit(
-                        "asr://status",
-                        StatusEventPayload {
-                            session_id: Some(session_id),
-                            status: "idle".to_string(),
-                            message: None,
-                        },
-                    );
-                    if origin == crate::asr::SessionOrigin::QuickDictation {
-                        let _ = app.emit("quick-dictation://finalized", ());
-                    }
-                }
-                Err(err) => {
-                    log::error!("[Online ASR Worker {session_id}] Gemini transcription failed: {err}");
-                    let _ = app.emit(
-                        "asr://status",
-                        StatusEventPayload {
-                            session_id: Some(session_id),
-                            status: "error".to_string(),
-                            message: Some(err.clone()),
-                        },
-                    );
-                    if origin == crate::asr::SessionOrigin::QuickDictation {
-                        let _ = app.emit("quick-dictation://error", err);
+                        if origin == crate::asr::SessionOrigin::QuickDictation {
+                            let _ = app.emit("quick-dictation://error", err);
+                        }
                     }
                 }
             }
+
+            let _ = app.emit(
+                "asr://status",
+                StatusEventPayload {
+                    session_id: Some(session_id),
+                    status: if had_error { "error" } else { "idle" }.to_string(),
+                    message: None,
+                },
+            );
+            if origin == crate::asr::SessionOrigin::QuickDictation && !had_error {
+                let _ = app.emit("quick-dictation://finalized", ());
+            }
         })
         .expect("Failed to spawn Online ASR worker thread")
+}
+
+fn append_online_audio(buffer: &mut Vec<f32>, chunk: &[f32], max_samples: usize) {
+    if buffer.len() < max_samples {
+        let remaining = max_samples - buffer.len();
+        let take = chunk.len().min(remaining);
+        buffer.extend_from_slice(&chunk[..take]);
+    }
 }

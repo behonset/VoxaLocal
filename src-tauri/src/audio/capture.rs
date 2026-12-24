@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
-use crate::asr::events::AudioLevelPayload;
+use crate::asr::events::{AudioLevelPayload, AudioSourceLabel};
 use crate::asr::AsrEngine;
 use crate::audio::buffer::{calculate_rms_and_peak, AudioBufferStats};
 use crate::audio::conditioning::{AudioConditioner, StereoSmartDownmixer};
@@ -81,6 +81,36 @@ impl AudioCapture {
 
     pub fn get_selected_devices(&self) -> Vec<Option<String>> {
         self.selected_device_names.read().clone()
+    }
+
+    pub fn get_selected_source_labels(&self) -> Vec<AudioSourceLabel> {
+        let mut selected = self.selected_device_names.read().clone();
+        if selected.is_empty() || (selected.len() == 2 && selected[1].is_none()) {
+            return Vec::new();
+        }
+        selected.truncate(2);
+        if selected.len() < 2 {
+            return Vec::new();
+        }
+
+        selected
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let name = match name.as_deref() {
+                    Some("__loopback_default__") => "System Audio".to_string(),
+                    Some(value) => value
+                        .strip_prefix("loopback::")
+                        .map(|device| format!("System Audio ({device})"))
+                        .unwrap_or_else(|| value.to_string()),
+                    None => "Default Microphone".to_string(),
+                };
+                AudioSourceLabel {
+                    dialog: index + 1,
+                    name,
+                }
+            })
+            .collect()
     }
 
     pub fn is_capturing(&self) -> bool {
@@ -244,12 +274,14 @@ impl AudioCapture {
                 let is_running_proc = Arc::clone(&is_running_clone);
                 let app_proc = app.clone();
                 let asr_engine_proc = Arc::clone(&asr_engine);
+                let separate_inputs = sample_rates.len() > 1;
                 let proc_handle = thread::spawn(move || {
                     run_capture_processing_loop(
                         app_proc,
                         asr_engine_proc,
                         audio_rx,
                         sample_rates,
+                        separate_inputs,
                         capture_epoch,
                         is_running_proc,
                     );
@@ -314,10 +346,26 @@ mod tests {
     #[test]
     fn accepts_two_distinct_input_devices() {
         let capture = AudioCapture::new();
-        let devices = vec![Some("Microphone".to_string()), Some("Loopback".to_string())];
+        let devices = vec![
+            Some("Microphone".to_string()),
+            Some("loopback::Loopback".to_string()),
+        ];
 
         assert!(capture.set_selected_devices(devices.clone()).is_ok());
         assert_eq!(capture.get_selected_devices(), devices);
+        assert_eq!(
+            capture.get_selected_source_labels(),
+            vec![
+                AudioSourceLabel {
+                    dialog: 1,
+                    name: "Microphone".to_string(),
+                },
+                AudioSourceLabel {
+                    dialog: 2,
+                    name: "System Audio (Loopback)".to_string(),
+                },
+            ]
+        );
     }
 
     #[test]
@@ -542,6 +590,7 @@ fn run_capture_processing_loop(
     asr_engine: Arc<AsrEngine>,
     rx: Receiver<CapturedAudioBlock>,
     source_sample_rates: Vec<u32>,
+    separate_inputs: bool,
     capture_epoch: Instant,
     is_running: Arc<AtomicBool>,
 ) {
@@ -559,7 +608,9 @@ fn run_capture_processing_loop(
     let mut mix_timeline: VecDeque<(f32, u8)> = VecDeque::with_capacity(8192);
     let mut next_mix_sample = 0_u64;
     let mut max_buffered_sample = 0_u64;
-    let mut conditioner = AudioConditioner::new(16_000);
+    let mut conditioners: Vec<_> = (0..resamplers.len())
+        .map(|_| AudioConditioner::new(16_000))
+        .collect();
 
     let mut last_level_emit = Instant::now();
     let level_emit_interval = Duration::from_millis(50);
@@ -595,6 +646,21 @@ fn run_capture_processing_loop(
                 match resamplers[source_id].process(raw_mono_slice) {
                     Ok(mut resampled_16k) => {
                         if !resampled_16k.is_empty() {
+                            if separate_inputs {
+                                process_audio(
+                                    &app,
+                                    &asr_engine,
+                                    &mut conditioners[source_id],
+                                    &resampled_16k,
+                                    Some(source_id),
+                                    &mut last_level_emit,
+                                    level_emit_interval,
+                                    &mut heard_speech,
+                                    &mut last_speech_at,
+                                    &mut auto_stop_dispatched,
+                                );
+                                continue;
+                            }
                             let source_position = source_positions[source_id]
                                 .as_mut()
                                 .expect("source position initialized for captured block");
@@ -641,7 +707,7 @@ fn run_capture_processing_loop(
                 process_mixed_audio(
                     &app,
                     &asr_engine,
-                    &mut conditioner,
+                    &mut conditioners[0],
                     &mixed,
                     &mut last_level_emit,
                     level_emit_interval,
@@ -653,42 +719,63 @@ fn run_capture_processing_loop(
         }
     }
 
-    for (source_id, resampler) in resamplers.iter_mut().enumerate() {
-        if let Ok(flushed) = resampler.flush() {
-            if let Some(position) = source_positions[source_id].as_mut() {
-                for sample in flushed {
-                    if *position >= next_mix_sample {
-                        accumulate_mixed_sample(
-                            &mut mix_timeline,
-                            next_mix_sample,
-                            *position,
-                            sample,
-                        );
-                    }
-                    *position += 1;
+    if separate_inputs {
+        for (source_id, resampler) in resamplers.iter_mut().enumerate() {
+            if let Ok(flushed) = resampler.flush() {
+                if !flushed.is_empty() {
+                    process_audio(
+                        &app,
+                        &asr_engine,
+                        &mut conditioners[source_id],
+                        &flushed,
+                        Some(source_id),
+                        &mut last_level_emit,
+                        level_emit_interval,
+                        &mut heard_speech,
+                        &mut last_speech_at,
+                        &mut auto_stop_dispatched,
+                    );
                 }
-                max_buffered_sample = max_buffered_sample.max(*position);
             }
         }
-    }
-    while next_mix_sample < max_buffered_sample {
-        let mut mixed = Vec::with_capacity(640);
-        while next_mix_sample < max_buffered_sample && mixed.len() < 640 {
-            mixed.push(take_mixed_sample(&mut mix_timeline));
-            next_mix_sample += 1;
+    } else {
+        for (source_id, resampler) in resamplers.iter_mut().enumerate() {
+            if let Ok(flushed) = resampler.flush() {
+                if let Some(position) = source_positions[source_id].as_mut() {
+                    for sample in flushed {
+                        if *position >= next_mix_sample {
+                            accumulate_mixed_sample(
+                                &mut mix_timeline,
+                                next_mix_sample,
+                                *position,
+                                sample,
+                            );
+                        }
+                        *position += 1;
+                    }
+                    max_buffered_sample = max_buffered_sample.max(*position);
+                }
+            }
         }
-        if !mixed.is_empty() {
-            process_mixed_audio(
-                &app,
-                &asr_engine,
-                &mut conditioner,
-                &mixed,
-                &mut last_level_emit,
-                level_emit_interval,
-                &mut heard_speech,
-                &mut last_speech_at,
-                &mut auto_stop_dispatched,
-            );
+        while next_mix_sample < max_buffered_sample {
+            let mut mixed = Vec::with_capacity(640);
+            while next_mix_sample < max_buffered_sample && mixed.len() < 640 {
+                mixed.push(take_mixed_sample(&mut mix_timeline));
+                next_mix_sample += 1;
+            }
+            if !mixed.is_empty() {
+                process_mixed_audio(
+                    &app,
+                    &asr_engine,
+                    &mut conditioners[0],
+                    &mixed,
+                    &mut last_level_emit,
+                    level_emit_interval,
+                    &mut heard_speech,
+                    &mut last_speech_at,
+                    &mut auto_stop_dispatched,
+                );
+            }
         }
     }
 
@@ -737,6 +824,32 @@ fn process_mixed_audio(
     last_speech_at: &mut Instant,
     auto_stop_dispatched: &mut bool,
 ) {
+    process_audio(
+        app,
+        asr_engine,
+        conditioner,
+        samples,
+        None,
+        last_level_emit,
+        level_emit_interval,
+        heard_speech,
+        last_speech_at,
+        auto_stop_dispatched,
+    );
+}
+
+fn process_audio(
+    app: &AppHandle,
+    asr_engine: &AsrEngine,
+    conditioner: &mut AudioConditioner,
+    samples: &[f32],
+    source_id: Option<usize>,
+    last_level_emit: &mut Instant,
+    level_emit_interval: Duration,
+    heard_speech: &mut bool,
+    last_speech_at: &mut Instant,
+    auto_stop_dispatched: &mut bool,
+) {
     let mut resampled_16k = samples.to_vec();
     conditioner.process_in_place(&mut resampled_16k);
     let (rms, peak, db) = calculate_rms_and_peak(&resampled_16k);
@@ -763,7 +876,11 @@ fn process_mixed_audio(
         *last_level_emit = Instant::now();
     }
 
-    asr_engine.feed_audio(resampled_16k);
+    if let Some(source_id) = source_id {
+        asr_engine.feed_audio_from_source(source_id, resampled_16k);
+    } else {
+        asr_engine.feed_audio(resampled_16k);
+    }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if !*auto_stop_dispatched

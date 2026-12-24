@@ -266,6 +266,7 @@ impl ShortcutManager {
                 snapshot.api_key,
                 snapshot.model,
                 None,
+                audio_capture.get_selected_source_labels(),
             )
         } else {
             let models = match asr_engine.ensure_models_loaded() {
@@ -279,7 +280,13 @@ impl ShortcutManager {
                 }
             };
             capture_foreground_window();
-            asr_engine.start_recording(app.clone(), models, SessionOrigin::QuickDictation, None)
+            asr_engine.start_recording(
+                app.clone(),
+                models,
+                SessionOrigin::QuickDictation,
+                None,
+                audio_capture.get_selected_source_labels(),
+            )
         };
 
         // 3. Start recognition session with QuickDictation origin

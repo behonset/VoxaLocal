@@ -8,6 +8,13 @@ pub struct WordItem {
     pub join: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioSourceLabel {
+    pub dialog: usize,
+    pub name: String,
+}
+
 impl From<tinyasr::Word> for WordItem {
     fn from(w: tinyasr::Word) -> Self {
         Self {
@@ -23,6 +30,8 @@ impl From<tinyasr::Word> for WordItem {
 #[serde(rename_all = "camelCase")]
 pub struct PartialEventPayload {
     pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<AudioSourceLabel>,
     pub open: Vec<WordItem>,
     pub tail: Vec<WordItem>,
 }
@@ -31,6 +40,8 @@ pub struct PartialEventPayload {
 #[serde(rename_all = "camelCase")]
 pub struct CommitEventPayload {
     pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<AudioSourceLabel>,
     pub words: Vec<WordItem>,
 }
 
