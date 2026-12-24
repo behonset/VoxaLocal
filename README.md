@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/amirrezamortazavifard/VoxaLocal/releases"><img src="https://img.shields.io/github/v/release/amirrezamortazavifard/VoxaLocal?color=06b6d4&style=flat-square" alt="GitHub Release"></a>
-  <img src="https://img.shields.io/badge/Version-v2.0.3-cyan?style=flat-square" alt="Version 2.0.3">
+  <img src="https://img.shields.io/badge/Version-v2.0.4-cyan?style=flat-square" alt="Version 2.0.4">
   <img src="https://img.shields.io/badge/Privacy-100%25%20Offline-emerald?style=flat-square" alt="100% Offline">
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=flat-square" alt="Platforms">
   <img src="https://img.shields.io/badge/Tauri-2.0-indigo?style=flat-square" alt="Tauri 2.0">
